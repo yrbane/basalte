@@ -6,6 +6,28 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.24 — 2026-12-12 · « Cible de démarrage : pas sur un hôte virtualisé »
+
+- **Porte** : sur un hôte lui-même virtualisé (drapeau `hypervisor` de
+  `/proc/cpuinfo` ; KVM y est imbriqué), la cible de 100 ms jusqu'au
+  premier processus n'est plus vérifiée, comme elle ne l'est déjà pas
+  sans KVM : le temps reste affiché, et la porte dit
+  `hôte virtualisé (KVM imbriqué) : temps de démarrage affiché, cible de
+  100 ms non vérifiée`. Relevé sur l'exécuteur de l'intégration continue
+  en 0.6.23 : 95 à 117 ms pour les bancs lancés seuls, trois lancements
+  de suite au-delà ; le dessin de l'écran y coûte 9 à 37 ms (2 ms sur une
+  machine physique), chaque première écriture d'une page du tampon y
+  étant une faute de page imbriquée. Les bornes des coûts des primitives
+  (appel nul, changements de fil et de processus, aller-retour d'un
+  message) restent vérifiées partout.
+- **Ce que cela coûte, dit sans détour** : l'intégration continue ne
+  prouve plus la cible de démarrage ; seule la porte locale, sur une
+  machine physique, la vérifie (63 à 64 ms au calme). L'intégration
+  continue était rouge pour cette seule raison depuis 0.6.13, et l'écran
+  du noyau (0.6.19) a ajouté une dizaine de millisecondes sur cet
+  exécuteur. Décision prise par l'écrivain faute de réponse : à confirmer
+  ou à renverser par le contrôleur.
+
 ## 0.6.23 — 2026-12-12 · « Tests de l'écran sous Miri »
 
 - **Défaut d'un test, vu par Miri** : `a_new_console_is_all_zeroes`

@@ -855,11 +855,18 @@ pub const BENCH_BOUNDS_KVM: [u64; 3] = [1_000, 2_000, 3_000];
 
 /// Contrôle des mesures d'un scénario qui attend la ligne `bench:`, sous
 /// KVM seulement.
-pub fn check_bench(scenario: &Scenario, output: &str, kvm: bool) -> Result<(), String> {
+pub fn check_bench(
+    scenario: &Scenario,
+    output: &str,
+    kvm: bool,
+    nested: bool,
+) -> Result<(), String> {
     if !kvm || !scenario.expects.contains(&BENCH_LINE) {
         return Ok(());
     }
-    check_boot_time(output)?;
+    if !nested {
+        check_boot_time(output)?;
+    }
     let [call, thread, process] = BENCH_BOUNDS_KVM.map(|b| b - 1);
     check_bounds(
         output,
@@ -883,11 +890,18 @@ pub const IPC_BENCH_BOUNDS_KVM: [u64; 2] = [5_000, 100];
 
 /// Contrôle des mesures d'un scénario qui attend la ligne `ipc: round
 /// trip`, sous KVM seulement : démarrage, puis [`IPC_BENCH_BOUNDS_KVM`].
-pub fn check_ipc_bench(scenario: &Scenario, output: &str, kvm: bool) -> Result<(), String> {
+pub fn check_ipc_bench(
+    scenario: &Scenario,
+    output: &str,
+    kvm: bool,
+    nested: bool,
+) -> Result<(), String> {
     if !kvm || !scenario.expects.contains(&IPC_ROUND_TRIP_LINE) {
         return Ok(());
     }
-    check_boot_time(output)?;
+    if !nested {
+        check_boot_time(output)?;
+    }
     let [round_trip, revoke] = IPC_BENCH_BOUNDS_KVM.map(|b| b - 1);
     check_bounds(
         output,
@@ -907,6 +921,26 @@ pub fn check_ipc_bench(scenario: &Scenario, output: &str, kvm: bool) -> Result<(
 /// de contrôle de la minuterie). Vérifiée par les bancs, exécutés seuls ;
 /// sans KVM, elle n'est pas une cible (83 à 84 ms relevés).
 pub const BOOT_BOUND_KVM_MS: u64 = 100;
+
+/// Vrai si l'hôte est lui-même une machine virtuelle : une ligne `flags`
+/// de son `/proc/cpuinfo` porte le drapeau `hypervisor` (0.6.24). KVM y
+/// est alors imbriqué : chaque sortie de la machine virtuelle, et la
+/// première écriture de chaque page du tampon d'écran, y coûtent bien
+/// plus que sur une machine physique (dessin de l'écran : 2 ms sur la
+/// machine de développement, 9 à 37 ms sur l'exécuteur de l'intégration
+/// continue). La cible de démarrage n'y est pas une cible, comme sans
+/// KVM : le temps est affiché, pas vérifié. Les bornes des coûts des
+/// primitives, étalonnées aussi sur cet exécuteur, restent vérifiées.
+pub fn host_is_virtual(cpuinfo: &str) -> bool {
+    cpuinfo
+        .lines()
+        .filter(|line| line.starts_with("flags"))
+        .any(|line| line.split_whitespace().any(|flag| flag == "hypervisor"))
+}
+
+/// Ligne affichée quand la cible de démarrage n'est pas vérifiée.
+pub const NESTED_NOTE: &str =
+    "hôte virtualisé (KVM imbriqué) : temps de démarrage affiché, cible de 100 ms non vérifiée";
 
 /// Lancements au plus d'un banc dont **seul** le temps de démarrage a
 /// dépassé la cible (0.6.22). Ce temps est une durée réelle lue dans une
@@ -2755,27 +2789,27 @@ mod tests {
         };
         let [rt, rv] = IPC_BENCH_BOUNDS_KVM;
         // Mesures de la tâche 7 (1 502 et 1 839 ns, 6 et 9 ns) : bien dedans.
-        assert!(check_ipc_bench(&s, &out(1_502, 6), true).is_ok());
-        assert!(check_ipc_bench(&s, &out(rt - 1, rv - 1), true).is_ok());
-        let err = check_ipc_bench(&s, &out(rt, 6), true).unwrap_err();
+        assert!(check_ipc_bench(&s, &out(1_502, 6), true, false).is_ok());
+        assert!(check_ipc_bench(&s, &out(rt - 1, rv - 1), true, false).is_ok());
+        let err = check_ipc_bench(&s, &out(rt, 6), true, false).unwrap_err();
         assert!(
             err.contains(&format!("{rt}")) && err.contains("aller-retour"),
             "{err}"
         );
-        let err = check_ipc_bench(&s, &out(1_502, rv), true).unwrap_err();
+        let err = check_ipc_bench(&s, &out(1_502, rv), true, false).unwrap_err();
         assert!(
             err.contains(&format!("{rv}")) && err.contains("révocation"),
             "{err}"
         );
         // Démarrage au-delà de la cible : refusé comme dans `bench`.
         let slow = out(1_502, 6).replace("at 60 ms", "at 100 ms");
-        assert!(check_ipc_bench(&s, &slow, true).is_err());
+        assert!(check_ipc_bench(&s, &slow, true, false).is_err());
         // Sans KVM, écrites mais non interprétées ; un autre scénario : rien.
-        assert!(check_ipc_bench(&s, &out(rt * 10, rv * 10), false).is_ok());
-        assert!(check_ipc_bench(&named("boot"), &out(rt * 10, rv * 10), true).is_ok());
+        assert!(check_ipc_bench(&s, &out(rt * 10, rv * 10), false, false).is_ok());
+        assert!(check_ipc_bench(&named("boot"), &out(rt * 10, rv * 10), true, false).is_ok());
         // Borne au-dessus de la mesure, sous la borne large de la ligne.
         assert!(rt > 1_839 && rt < BENCH_MAX_SWITCH_NS && rv > 9 && rv < BENCH_MAX_CALL_NS);
-        assert!(check_ipc_bench(&named("ipc-bench-kpti"), &out(1_839, 9), true).is_ok());
+        assert!(check_ipc_bench(&named("ipc-bench-kpti"), &out(1_839, 9), true, false).is_ok());
     }
 
     /// 0.6.13 (relecture s1) : une interruption matérielle sur un vecteur
@@ -2937,6 +2971,44 @@ mod tests {
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let with = out.replace("screen: none (Refused(NoFramebuffer))", "screen: 1280x800");
         assert!(verdict(&s, &with, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    /// 0.6.24 : sur un hôte virtualisé la cible de démarrage n'est pas
+    /// vérifiée ; les bornes des coûts le restent.
+    #[test]
+    fn a_virtual_host_shows_the_boot_time_without_checking_the_target() {
+        let physical = "processor\t: 0\nflags\t\t: fpu vme sse2 vmx smap\nbugs\t: x\n";
+        let virtualized = "processor\t: 0\nflags\t\t: fpu vme hypervisor sse2 svm\n";
+        assert!(!host_is_virtual(physical));
+        assert!(host_is_virtual(virtualized));
+        assert!(!host_is_virtual(""));
+        // Le mot ailleurs que dans les drapeaux, ou en partie de mot : non.
+        assert!(!host_is_virtual(
+            "model name\t: hypervisor\nflags\t: fpu nohypervisor\n"
+        ));
+
+        let s = named("bench");
+        let out = |ms: u64| {
+            format!(
+                "{INIT_ENTERED}{ms} ms\nbench: null call 93 ns, thread switch 351 ns, process switch 604 ns\n"
+            )
+        };
+        assert!(check_bench(&s, &out(150), true, false).is_err());
+        assert!(check_bench(&s, &out(150), true, true).is_ok());
+        // Les coûts restent bornés sur un hôte virtualisé.
+        let costly = "user: init entered at 150 ms\nbench: null call 5000 ns, thread switch 351 ns, process switch 604 ns\n";
+        assert!(check_bench(&s, costly, true, true).is_err());
+        let i = named("ipc-bench");
+        let ipc = |ms: u64, rt: u64| {
+            format!("{INIT_ENTERED}{ms} ms\nipc: round trip {rt} ns\nipc: revoke 6 ns per handle\n")
+        };
+        if check_ipc_bench(&i, &ipc(50, 1_500), true, false).is_ok() {
+            assert!(check_ipc_bench(&i, &ipc(150, 1_500), true, false).is_err());
+            assert!(check_ipc_bench(&i, &ipc(150, 1_500), true, true).is_ok());
+            assert!(check_ipc_bench(&i, &ipc(150, 50_000), true, true).is_err());
+        } else {
+            panic!("sortie d'ipc-bench de test refusée");
+        }
     }
 
     /// 0.6.22 : seul un dépassement de la cible de démarrage est relancé,
@@ -3736,26 +3808,29 @@ mod tests {
             let s = named(name);
             let at = |ms: u64| format!("user: init entered at {ms} ms\ninit: started\n");
             let out = |c, t, p| format!("{}{}\n", at(55), line(c, t, p));
-            assert!(check_bench(&s, &out(999, 1_999, 2_999), true).is_ok());
+            assert!(check_bench(&s, &out(999, 1_999, 2_999), true, false).is_ok());
             for (c, t, p) in [(1_000, 1, 1), (1, 2_000, 1), (1, 1, 3_000)] {
-                assert!(check_bench(&s, &out(c, t, p), true).is_err(), "{c} {t} {p}");
+                assert!(
+                    check_bench(&s, &out(c, t, p), true, false).is_err(),
+                    "{c} {t} {p}"
+                );
             }
-            assert!(check_bench(&s, &at(55), true).is_err());
+            assert!(check_bench(&s, &at(55), true, false).is_err());
             // Démarrage sous 100 ms jusqu'au premier processus, sous KVM.
             let slow = |ms| format!("{}{}\n", at(ms), line(93, 348, 609));
-            assert!(check_bench(&s, &slow(99), true).is_ok());
-            let err = check_bench(&s, &slow(100), true).unwrap_err();
+            assert!(check_bench(&s, &slow(99), true, false).is_ok());
+            let err = check_bench(&s, &slow(100), true, false).unwrap_err();
             assert!(err.contains("100 ms jusqu'au premier processus"), "{err}");
-            assert!(check_bench(&s, &format!("{}\n", line(93, 348, 609)), true).is_err());
+            assert!(check_bench(&s, &format!("{}\n", line(93, 348, 609)), true, false).is_err());
             assert!(
-                check_bench(&s, &slow(144), false).is_ok(),
+                check_bench(&s, &slow(144), false, false).is_ok(),
                 "sans KVM : pas une cible"
             );
             // Sans KVM : bornes larges seulement.
-            assert!(check_bench(&s, &out(50_000, 500_000, 900_000), false).is_ok());
+            assert!(check_bench(&s, &out(50_000, 500_000, 900_000), false, false).is_ok());
         }
         // Un scénario sans ligne de mesures n'est pas concerné.
-        assert!(check_bench(&named("boot"), "caps: ok\n", true).is_ok());
+        assert!(check_bench(&named("boot"), "caps: ok\n", true, false).is_ok());
         let cost = "spec: cost ibpb absent, verw absent, cr3 61 ns, ibrs absent";
         assert!(SPEC_COST_LINE.matches(cost));
         assert!(

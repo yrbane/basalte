@@ -173,6 +173,12 @@ fn firmware(settings: &QemuSettings, vars: PathBuf) -> io::Result<Firmware> {
     })
 }
 
+/// Vrai si l'hôte est lui-même une machine virtuelle
+/// (`scenario::host_is_virtual` sur `/proc/cpuinfo` ; illisible : non).
+fn host_is_virtual() -> bool {
+    fs::read_to_string("/proc/cpuinfo").is_ok_and(|info| scenario::host_is_virtual(&info))
+}
+
 /// Vrai si QEMU sera accéléré par KVM : `/dev/kvm` s'ouvre en écriture et
 /// `BASALTE_NO_KVM` (déjà validée dans `settings`) ne l'écarte pas.
 fn kvm_enabled(settings: &QemuSettings) -> bool {
@@ -504,8 +510,8 @@ fn run_scenario(
             None => Ok(()),
         })
         .and_then(|()| check_costs(scenario, &output, kvm_enabled(settings)))
-        .and_then(|()| check_bench(scenario, &output, kvm_enabled(settings)))
-        .and_then(|()| check_ipc_bench(scenario, &output, kvm_enabled(settings)))
+        .and_then(|()| check_bench(scenario, &output, kvm_enabled(settings), host_is_virtual()))
+        .and_then(|()| check_ipc_bench(scenario, &output, kvm_enabled(settings), host_is_virtual()))
         .map(|()| measure_lines(&output))
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
@@ -591,6 +597,9 @@ fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
         .unwrap_or_else(|| parallel::host_default_jobs(u64::from(qemu::MEMORY_MIB)));
     let beside = selected.iter().filter(|s| s.slow && !s.serial).count();
     println!("{}", jobs_line(selected.len(), jobs, beside));
+    if kvm_enabled(&settings) && host_is_virtual() {
+        println!("{}", scenario::NESTED_NOTE);
+    }
     // Toutes les variantes d'abord, en même temps : aucun scénario ne
     // compile, et une compilation en échec arrête tout avant QEMU.
     let artifacts = match build_variants(&scenario::variants(selected)) {
