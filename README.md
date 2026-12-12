@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.24 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.25 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -36,8 +36,8 @@ interruption sans qu'aucune ne se perde sous une rafale de 10 000. Un
 aller-retour coûte **1 502 ns** sous KVM avec toutes les protections
 contre Spectre actives (cible de 1 µs manquée et assumée : IBPB est
 gardé, la sécurité passe avant la performance). Il n'y a encore ni
-bureau, ni fichiers : le seul programme est un `init` de test, qui
-éprouve le noyau puis arrête la machine. Le dépôt `silex-forge/basalte`
+bureau, ni fichiers : `init` lance un seul service, les sondes
+(`probes`), qui éprouvent le noyau, puis il arrête la machine. Le dépôt `silex-forge/basalte`
 est public depuis la version 0.5.23 ; versions publiées sous tag : 0.1.0
 (dans le dépôt Silex, avant la séparation) et 0.6.6 (fin de la relecture
 du jalon 1.6). Le jalon 1.7 fait d'`init` un vrai premier processus
@@ -48,7 +48,12 @@ prouvé sous QEMU, contrôle « aucun C » dans la porte de qualité) ; en
 0.6.9, `basalte-manifest` décrit ses services (lecture du texte à la
 construction, format binaire revalidé par `init`, fenêtre de relance,
 capacités à garder) ; en 0.6.10, le tampon GOP est posé à l'indice 4
-d'`init`, sa géométrie dans `rdx` et `r8` (E4).
+d'`init`, sa géométrie dans `rdx` et `r8` (E4) ; en 0.6.25, le vrai
+`init` remplace l'`init` de test : il lit le manifeste compilé de l'image
+de démarrage, charge chaque service en espace utilisateur au compte de ce
+service et lui donne exactement les capacités déclarées ; l'ancien `init`
+de test est devenu le service `probes`, et tous les scénarios (59)
+passent par lui.
 
 **Pourquoi y jeter un œil.** Chaque comportement visible a son scénario
 QEMU (50), chaque règle ses tests sur l'hôte et sous Miri, et les
@@ -225,42 +230,47 @@ réelle du scénario `boot` sous KVM (machine virtuelle neuve, sans autre
 système, donc sans le menu de Galet ; le nombre de Mio dépend de la version d'OVMF,
 les lignes `cpu:` et `spec:` du processeur) : deux lignes du
 micrologiciel, la ligne du chargeur qui annonce un noyau de test, les
-lignes du noyau, dont la bannière du système, puis celles d'`init`
-(abrégées ici) et les bilans du noyau :
+lignes du noyau, dont la bannière du système, puis `init: started`, les
+lignes des sondes que lance `init` (abrégées ici), `init: all checks
+passed` quand elles ont fini avec le code 0, et les bilans du noyau :
 
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.24
+silex 0.6.25
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts
 dmesg: not preserved (no region from the loader)
 memory: 249 MiB usable
 paging: lower half unmapped
-paging: physmap aliases checked (85 pages)
+paging: physmap aliases checked (93 pages)
 paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
-bootimg: 1 file, init 51400 bytes
-time: utc 1796779811
-frames: 59382 free of 59382
+bootimg: 3 files, init 53712 bytes
+time: utc 1797032995
+frames: 59345 free of 59345
 dma: 16 MiB at 0xa00000
 heap: ok
 traps: ok
 ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)
 tsc: 3687 MHz, measured
 apic: x2apic, timer 100 Hz
-timer: 10 ticks at 1000 Hz in 10014 us
+timer: 10 ticks at 1000 Hz in 10142 us
+acpi: 9 tables copied for init (9464 bytes)
+framebuffer: 1280x800, stride 1280, bgr at index 4
 devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused
 caps: ok
 cpu: smep smap umip, xsave 832 bytes
 cpu: kpti off (rdcl_no)
 spec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune
 entry: ok
-user: init entered at 55 ms
+pcid: reused slot kept, reload after an inactive unmap flushed, alias seal and unseal flushed the other spaces (6 kernel, 0 user flushes)
+user: init entered at 56 ms
 screen: handed to init after 1840 us of drawing
 init: started
 …
 init: all checks passed
+pcid: 1 reloads after an inactive unmap, all flushed
 physmap: 0 large pages split by seals, 0 kernel frames
 ```
 
@@ -340,7 +350,8 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/uart16550/` | `basalte-uart16550` | Pilote du port série UART 16550. |
 | `lib/uspace/` | `basalte-uspace` | Bornes de l'espace utilisateur, validation des plages venues d'un processus, cache de PCID. |
 | `user/sys/` | `basalte-sys` | Bibliothèque des programmes : `_start`, appels système, panique vers `process_exit`. |
-| `user/init/` | `basalte-init` | `init` de test, premier programme de l'image de démarrage des tests ; jamais livré. |
+| `user/init/` | `basalte-init` | `init` (jalon 1.7) : lit le manifeste compilé de l'image de démarrage (`user/init/manifests/`), charge et lance les services avec les capacités déclarées. |
+| `user/probes/` | `basalte-probes` | Sondes : l'`init` de test des jalons 1.5 et 1.6, devenu un service que lance `init` ; éprouve le noyau depuis l'anneau 3 ; jamais livré. |
 | `user/dist-init/` | `basalte-dist-init` | `init` de l'archive `dist` : vérifie l'horloge et les notifications, puis attend sans fin. |
 | `xtask/` | `xtask` | Construction (Galet compris, depuis son clone épinglé), partition EFI, QEMU, scénarios, `check`, `dist`, `docs`, `bump`. |
 | `galet.rev` | — | Révision épinglée de Galet, le chargeur que construisent les scénarios et `dist`. |
@@ -402,7 +413,7 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
 | 1.4 | Objets du noyau, capacités, quotas (N1–N3, N7, N9, N11, N12) | clos (0.4.0), relu |
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur, notifications ; isolation des tables du noyau, protections spéculatives (N5, N8, N11, N13, N16–N18) | clos (0.5.0), relu à 0.5.4 |
 | 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | clos (0.6.0) ; tâches 1 à 4 relues, relecture finale faite, constats corrigés de 0.6.2 à 0.6.6 |
-| 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | plan écrit, à faire |
+| 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | en cours (0.6.25 : `init` réel, sondes en service) |
 | 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | plan écrit, à faire |
 
 ## Limites connues
@@ -413,8 +424,10 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
   chiffrés) sont dans son README.
 - Port série seulement : après le passage au noyau, rien n'est dessiné à
   l'écran et aucune touche n'est lue.
-- Un seul cœur est utilisé (plusieurs : jalon 1.8) ; le seul programme est
-  l'`init` de test.
+- Un seul cœur est utilisé (plusieurs : jalon 1.8) ; `init` ne lance
+  encore que les sondes des scénarios (`probes`), sans surveillance ni
+  relance (tâche 4 du jalon 1.7), et l'archive `dist` garde son propre
+  `init`, qui ne lance rien.
 - Pagination à 5 niveaux et processeur sans NX refusés par Galet
   (`boot: error: unsupported paging mode`, `boot: error: unsupported CPU:
   no NX`).

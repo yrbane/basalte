@@ -7,14 +7,10 @@ mod check;
 mod docs;
 mod env;
 mod galet;
+mod manifest;
 mod noc;
 mod ovmf;
 mod parallel;
-// Compilation des manifestes : branchée sur l'image de démarrage à la
-// tâche 3 du jalon 1.7, quand `init` les lit ; jusque-là, ses tests
-// (`manifest-errors`) seulement.
-#[cfg(test)]
-mod manifest;
 mod qemu;
 mod results;
 mod runner;
@@ -737,7 +733,7 @@ fn dirty_tree_refusal(changed: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// Compile le noyau et l'init de test : lent la première fois.
+    /// Compile le noyau, `init` et les sondes : lent la première fois.
     #[test]
     fn kernel_writes_the_kernel_and_the_boot_image_a_loader_bench_starts() {
         let dir = std::env::temp_dir().join(format!("basalte-xtask-kernel-{}", std::process::id()));
@@ -748,6 +744,16 @@ mod tests {
         assert!(basalte_elf::ElfFile::parse(&kernel).is_ok());
         assert_eq!(kernel, build::build_kernel(&[]).unwrap());
         assert_eq!(image, build::build_boot_image(false).unwrap());
+        // Jalon 1.7 : `init` d'abord (le noyau lance l'entrée 0), puis les
+        // sondes, puis le manifeste compilé qu'`init` relit tel quel.
+        let parsed = basalte_bootimg::Image::parse(&image).unwrap();
+        let names: Vec<&str> = (0..parsed.len())
+            .map(|i| parsed.entry(i).unwrap().name)
+            .collect();
+        assert_eq!(names, ["init", "probes", manifest::ENTRY]);
+        let table = parsed.bytes(&parsed.find(manifest::ENTRY).unwrap());
+        let read = basalte_manifest::Manifest::read(table).unwrap();
+        assert_eq!(read.services()[0].source(), "probes");
         fs::remove_dir_all(dir).unwrap();
     }
 

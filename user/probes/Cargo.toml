@@ -1,0 +1,27 @@
+[package]
+name = "basalte-probes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Sondes de Basalte (jalons 1.5 à 1.7) : service de test lancé par init depuis le manifeste probes, qui éprouve le noyau depuis l'anneau 3"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "probes"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# Lecture de la copie des tables ACPI (sonde `acpi-ro`, jalon 1.7).
+basalte-acpi = { path = "../../lib/acpi" }
+# Lecture du journal du noyau (sonde `dmesg-ro`, 0.6.21).
+basalte-boot-info = { path = "../../lib/boot-info" }
+# Mot et bloc de départ donnés par `init` (jalon 1.7).
+basalte-manifest = { path = "../../lib/manifest" }
+basalte-sys = { path = "../sys" }

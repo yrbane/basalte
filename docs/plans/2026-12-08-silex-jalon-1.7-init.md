@@ -68,7 +68,8 @@ au texte d'origine, décidés avant la première tâche :
 - **Sondes** : l'`init` de test des jalons 1.5 et 1.6 devient le service
   `probes` (crate `basalte-probes`), lancé par le vrai `init` avec ses
   capacités aux mêmes indices qu'avant (`caps = [device-root, dma,
-  framebuffer, irq-root, boot-image, acpi]` → indices 2 à 7) ; tous les
+  framebuffer, irq-root, boot-image, acpi, kernel-log]` → indices 2 à 8 ;
+  `kernel-log`, le journal du noyau en lecture seule, depuis 0.6.25) ; tous les
   scénarios qui démarraient l'`init` de test démarrent ce manifeste. Son
   quota est `rest:100%` après les autres services.
 - **Dettes de la 1.6 soldées en 0.6.7** : refus d'une poignée dans une
@@ -201,8 +202,43 @@ performance, et `init` ne fait presque rien une fois le système lancé.
   géométrie dans `rdx` et `r8` (ligne `framebuffer: <l>x<h>, stride <p>,
   <rgb|bgr> at index 4`, ou `framebuffer: none (<raison>)`). Sonde
   `framebuffer-rw` dans l'`init` de test. Les tâches 3 à 6 passent donc à
-  0.6.11 à 0.6.14 ; la projection d'une mémoire de périphérique se fait
+  0.6.25 à 0.6.28 (0.6.11 à 0.6.24 ont servi aux corrections de la
+  relecture indépendante, au journal du noyau, à l'écran et au démarrage
+  de diagnostic) ; la projection d'une mémoire de périphérique se fait
   par 512 pages au plus (`MAX_MAP_PAGES`), ce que fait la sonde.
+- **Écarts de la tâche 3 (0.6.25)** :
+  - **bloc de départ** : un fil créé par `thread_create` ne reçoit que
+    `rdi`, et la géométrie du tampon d'écran (E4) ne tient pas dans le mot
+    de départ. Plutôt qu'un registre de plus, `init` écrit un **bloc de
+    départ** (`basalte_manifest::start`, `BSLTSTRT`, versionné) dans une
+    `Memory` d'une page au compte du service, projetée chez lui par une
+    poignée sans `WRITE` (il ne peut pas la rendre inscriptible) à une
+    adresse déduite de celle du tampon de messages (au-dessus de la pile,
+    une page de garde entre les deux). Seul un service qui déclare
+    `framebuffer` y lit la géométrie. C'est l'embryon du bloc de démarrage
+    de l'étape 3 ; `SERVICE_FIXED_PAGES` passe à 74 ;
+  - **ce que l'`init` de test vérifiait du noyau** reste vérifié par
+    `init` lui-même : tampon de messages du fil initial neuf, aligné,
+    inscriptible ; temps de processeur compté depuis le lancement du fil ;
+    géométrie d'E4 cohérente avec la `Memory` de l'indice 4 (incohérente :
+    `init` ferme le tampon et le dit ; géométrie sans tampon : arrêt) ;
+  - **les sondes paient leur binaire** : l'`init` de test avait son texte
+    projeté depuis l'image, hors compte ; `probes` est copié à son compte
+    comme tout service. Sur la machine de 7 Mio du scénario `truncate`,
+    la marge de 256 pages d'`init` ne laissait plus assez : la marge est
+    désormais `min(256, reste / 16)` (`Manifest::rest_pages`) ;
+  - **droits donnés** : image et tables ACPI sans `DUPLICATE` (la sonde
+    `acpi-ro` exige maintenant exactement `READ` et `MAP`) ; capacité de
+    départ absente (arène DMA sur une petite carte) : son indice reste
+    mort chez le service, les suivantes gardent le leur ;
+  - **fin minimale** dès cette tâche : services `check` tous finis avec 0
+    → `init: all checks passed` ; un seul autrement → `init: check
+    <service> failed`. La surveillance (relance, abandon, V2, K4, E7)
+    reste à la tâche 4 ; un service sans rôle qui finit est seulement dit
+    (`init: <service> ended`) ;
+  - **non prouvé à cette tâche** : la remise en lecture seule du RELRO
+    d'un service (mutant survivant : aucune sonde n'écrit dans son RELRO) ;
+    prouvé à la tâche 5 par la faute de `pong`.
 - **Écarts de la tâche 2 (0.6.9)** :
   - **mot de départ** : `rsi` vaut 0 pour un fil créé par `thread_create`
     (seul `init` reçoit son tampon de messages dans `rsi`) ; tout tient

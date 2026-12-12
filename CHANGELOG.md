@@ -6,6 +6,62 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.25 — 2026-12-12 · « Le vrai `init` »
+
+Jalon 1.7, tâche 3.
+
+- **`init` réel** (`user/init`, moins de 600 lignes, un seul fil, aucune
+  dépendance tierce) : il vérifie ce que le noyau lui doit (tampon de
+  messages neuf, temps de processeur, géométrie du tampon d'écran
+  cohérente avec la `Memory` de l'indice 4), projette l'image de démarrage,
+  relit l'entrée `manifest` (`Manifest::read`, jamais une panique), crée
+  l'`Endpoint` des services qui reçoivent, puis charge chaque service en
+  espace utilisateur : segments, pile, tampon de messages et bloc de
+  départ dans des `Memory` **au compte du service**, relocations, RELRO,
+  placement tiré par `rdrand`. Capacités données aux indices du
+  manifeste : image, tables ACPI et journal du noyau sans `DUPLICATE`,
+  `SEND` étiqueté,
+  `RECEIVE` seul ; une capacité de départ absente laisse son indice mort.
+- **Fin minimale** : tous les services `role = check` finis avec 0 →
+  `init: all checks passed` ; sinon `init: check <service> failed` et code
+  d'échec. Surveillance et relance : tâche 4.
+- **L'`init` de test devient le service `probes`** (`user/probes`,
+  `git mv`), lancé par le manifeste `user/init/manifests/probes.silex`
+  avec les capacités de départ aux mêmes indices (2 à 8), dans la bande 0,
+  avec `rest:100%`. **Aucun scénario n'est retiré ni affaibli** : 59
+  avant, 59 après, liste et attentes de `xtask/src/scenario.rs`
+  inchangées au caractère près (ils étaient 50 quand la tâche a été
+  écrite ; les neuf ajoutés depuis par l'écran, le journal et le
+  diagnostic passent aussi). Les sondes `acpi-ro` et `dmesg-ro` exigent
+  maintenant exactement `READ` et `MAP` (preuve qu'`init` retire
+  `DUPLICATE`), et les sondes vérifient que leur bloc de départ ne peut
+  pas devenir inscriptible.
+- **Capacité `kernel-log`** du manifeste (`Cap::KernelLog`, genre 10,
+  indice de départ 8, refusée à la bande `app`) : le journal du noyau en
+  lecture seule, donné à `probes`.
+- **Bloc de départ** (`basalte_manifest::start`) : un service ne reçoit
+  que `rdi` ; la géométrie du tampon d'écran passe par une page `BSLTSTRT`
+  versionnée, écrite par `init`, au compte du service, projetée en lecture
+  seule au-dessus de sa pile. Aucun registre de plus. `Geometry::valid`
+  (dimension nulle, pas sous la largeur, format inconnu, débordement) est
+  testée sur l'hôte et sous Miri.
+- **`basalte-sys`** : `memory_create_for` (compte d'un autre processus),
+  `hardware_random` (`rdrand` annoncé par `CPUID`), `cycle_counter`,
+  `EXIT_FAILURE`, `INIT_BOOT_IMAGE`, `INIT_DEVICE_ROOT`.
+- **`xtask`** : `xtask::manifest` branché sur l'image de démarrage
+  (`init`, `probes`, puis l'entrée `manifest` compilée et relue) ;
+  `basalte-probes` dans `clippy-kernel`, `check --changed` et
+  l'intégration continue.
+- **Marge d'`init`** : `min(256 pages, reste / 16)` — sur la machine de
+  7 Mio du scénario `truncate`, 256 pages ne laissaient plus assez aux
+  sondes, qui paient désormais leur binaire.
+- Mutations : 17 sur l'hôte (bloc de départ, géométrie, marge), toutes
+  tuées après un test ajouté ; 8 sous QEMU, 7 tuées — le mutant qui
+  oublie le RELRO d'un service survit (aucune sonde n'écrit dans son
+  RELRO) : prouvé à la tâche 5.
+- Plan (écarts de la tâche 3), README, référence, guides du développeur
+  et de l'utilisateur.
+
 ## 0.6.24 — 2026-12-12 · « Cible de démarrage : pas sur un hôte virtualisé »
 
 - **Porte** : sur un hôte lui-même virtualisé (drapeau `hypervisor` de

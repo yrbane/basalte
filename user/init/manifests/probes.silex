@@ -1,0 +1,14 @@
+# Manifeste des sondes (jalon 1.7) : un seul service, `probes`, l'ancien
+# `init` de test des jalons 1.5 et 1.6. Il reçoit les capacités de départ
+# d'`init` aux mêmes indices qu'avant (2 à 8), tourne dans la bande 0 comme
+# lui et dispose de tout ce qui reste au compte d'`init`.
+[system]
+reserve = 1M
+
+[probes]
+source = boot:probes
+caps = [device-root, dma, framebuffer, irq-root, boot-image, acpi, kernel-log]
+quota = rest:100%
+priority = kernel
+restart = never
+role = check

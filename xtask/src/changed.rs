@@ -9,15 +9,24 @@ use std::path::Path;
 pub const KERNEL: &str = "basalte-kernel";
 /// Bibliothèque des programmes (jalon 1.5).
 pub const USER_SYS: &str = "basalte-sys";
-/// `init` de test, dans l'image de démarrage.
+/// `init` (jalon 1.7), dans l'image de démarrage.
 pub const USER_INIT: &str = "basalte-init";
+/// Service de sondes, dans l'image de démarrage des scénarios.
+pub const USER_PROBES: &str = "basalte-probes";
 /// `init` de l'archive `dist`, dans son image de démarrage.
 pub const USER_DIST_INIT: &str = "basalte-dist-init";
 /// Paquet de l'outillage (le banc de test QEMU compris).
 pub const XTASK: &str = "xtask";
 
 /// Dossiers des crates de l'espace de travail hors `lib/*`.
-const BINARY_DIRS: [&str; 5] = ["kernel", "user/sys", "user/init", "user/dist-init", "xtask"];
+const BINARY_DIRS: [&str; 6] = [
+    "kernel",
+    "user/sys",
+    "user/init",
+    "user/probes",
+    "user/dist-init",
+    "xtask",
+];
 
 /// Ce qu'un manifeste `Cargo.toml` dit d'un paquet : son nom et les noms
 /// de toutes ses dépendances (normales, de test, de construction, par
@@ -193,15 +202,22 @@ pub fn plan(changed: &[String], members: &[Member]) -> Plan {
         host,
         miri,
         // Les programmes sont vérifiés avec le noyau (même cible).
-        clippy_kernel: [KERNEL, USER_SYS, USER_INIT, USER_DIST_INIT]
+        clippy_kernel: [KERNEL, USER_SYS, USER_INIT, USER_PROBES, USER_DIST_INIT]
             .iter()
             .any(|n| is_touched(n)),
         docs: changed.iter().any(|p| is_under(p, "docs/manual")),
         // `galet.rev` : le chargeur des scénarios change.
         qemu: changed.iter().any(|p| p == crate::galet::REV_FILE)
-            || [KERNEL, USER_SYS, USER_INIT, USER_DIST_INIT, XTASK]
-                .iter()
-                .any(|n| is_touched(n)),
+            || [
+                KERNEL,
+                USER_SYS,
+                USER_INIT,
+                USER_PROBES,
+                USER_DIST_INIT,
+                XTASK,
+            ]
+            .iter()
+            .any(|n| is_touched(n)),
     }
 }
 

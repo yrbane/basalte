@@ -439,7 +439,15 @@ fn kernel_with(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
 }
 
 /// Programmes de l'image de démarrage : (paquet, binaire), `init` d'abord.
-pub const USER_PROGRAMS: [(&str, &str); 1] = [("basalte-init", "init")];
+pub const USER_PROGRAMS: [(&str, &str); 2] =
+    [("basalte-init", "init"), ("basalte-probes", "probes")];
+
+/// Manifeste de l'image de démarrage des scénarios (jalon 1.7) : nom et
+/// texte, compilé contre [`USER_PROGRAMS`] en entrée `manifest`.
+pub const BOOT_MANIFEST: (&str, &str) = (
+    "probes",
+    include_str!("../../user/init/manifests/probes.silex"),
+);
 
 /// Drapeaux des programmes : exécutables statiques indépendants de la
 /// position (`x86_64-unknown-none` les lie ainsi dès que le modèle de
@@ -465,10 +473,12 @@ fn user_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
 pub const DIST_INIT: (&str, &str) = ("basalte-dist-init", "dist-init");
 
 /// Image de démarrage des scénarios, de `run` et de `build` : les
-/// programmes de test (`USER_PROGRAMS`, chacun sous le nom de son binaire).
+/// programmes de [`USER_PROGRAMS`], chacun sous le nom de son binaire, et
+/// le manifeste [`BOOT_MANIFEST`] compilé contre eux.
 pub fn build_boot_image(shown: bool) -> io::Result<Vec<u8>> {
-    let [(package, binary)] = USER_PROGRAMS;
-    build_image(&[(package, binary, binary)], &[], shown)
+    let programs = USER_PROGRAMS.map(|(package, binary)| (package, binary, binary));
+    let built = build_programs(&programs, &[], shown)?;
+    crate::manifest::image_with(&built, BOOT_MANIFEST.0, BOOT_MANIFEST.1)
 }
 
 /// Image de démarrage de `dist` (et du scénario `dist-boot`) : le seul
@@ -496,12 +506,22 @@ pub fn build_dist_checks_image(shown: bool) -> io::Result<Vec<u8>> {
 /// avec `features` ; dans `target/user` : leurs drapeaux diffèrent de ceux
 /// du noyau), vérifie chacun comme le noyau le fera
 /// (`basalte_elf::pie::Pie::parse`) et rend l'image de démarrage
-/// (`basalte-bootimg`).
+/// (`basalte-bootimg`), sans manifeste.
 fn build_image(
     programs: &[(&str, &str, &'static str)],
     features: &[&str],
     shown: bool,
 ) -> io::Result<Vec<u8>> {
+    boot_image(&build_programs(programs, features, shown)?)
+}
+
+/// Les programmes `programs` compilés et vérifiés : (nom dans l'image,
+/// octets).
+fn build_programs(
+    programs: &[(&str, &str, &'static str)],
+    features: &[&str],
+    shown: bool,
+) -> io::Result<Vec<(&'static str, Vec<u8>)>> {
     let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
     let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
     let rustflags = user_rustflags(encoded.as_deref(), plain.as_deref());
@@ -537,7 +557,7 @@ fn build_image(
             .map_err(|e| io::Error::other(format!("{binary} refusé : {e}")))?;
         built.push((name, bytes));
     }
-    boot_image(&built)
+    Ok(built)
 }
 
 /// Image de démarrage des programmes `programs` (nom, octets).

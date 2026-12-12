@@ -29,6 +29,7 @@
 
 use core::fmt;
 
+pub mod start;
 pub mod text;
 
 #[cfg(test)]
@@ -52,12 +53,16 @@ pub const MAX_RESTARTS: u32 = 16;
 pub const KERNEL_MIN_PAGES: u64 = 4;
 /// Pages qu'`init` débite à tout service en plus de son binaire : pile de
 /// 256 Kio (64 pages, le placement d'`init` lui-même,
-/// `basalte_uspace::init_layout`), tampon de messages, et 8 pages de
+/// `basalte_uspace::init_layout`), tampon de messages, bloc de départ
+/// ([`start`]), et 8 pages de
 /// tables de pages pour ces projections (une L3, deux L2, des L1 ; au
 /// compte de l'enfant).
-pub const SERVICE_FIXED_PAGES: u64 = 64 + 1 + 8;
+pub const SERVICE_FIXED_PAGES: u64 = 64 + 2 + 8;
 /// Pages qu'`init` garde pour lui avant de partager le reste entre les
-/// quotas `rest:` (objets des services, `Endpoint`, relances).
+/// quotas `rest:` (ses tables de pages pour écrire les segments, les
+/// `Endpoint`) ; un seizième de ce qui reste après les quotas fixes quand
+/// c'est moins (petite machine : la marge entière prendrait aux services
+/// ce dont `init` n'a pas besoin).
 pub const INIT_MARGIN_PAGES: u64 = 256;
 /// Code de sortie « définitif » (E7) : le service n'est pas relancé.
 pub const EXIT_DEFINITIVE: u64 = 3;
@@ -165,6 +170,8 @@ pub enum Cap {
     Framebuffer,
     /// Image de démarrage (6, E6).
     BootImage,
+    /// Journal du noyau en lecture seule (8, 0.6.21).
+    KernelLog,
 }
 
 impl Cap {
@@ -177,6 +184,7 @@ impl Cap {
             Self::IrqRoot => 5,
             Self::BootImage => 6,
             Self::Acpi => 7,
+            Self::KernelLog => 8,
             _ => return None,
         })
     }
@@ -197,6 +205,7 @@ impl Cap {
             Self::IrqRoot => (7, 0, 0),
             Self::Framebuffer => (8, 0, 0),
             Self::BootImage => (9, 0, 0),
+            Self::KernelLog => (10, 0, 0),
         };
         let mut b = [0; 8];
         b[0] = kind;
@@ -218,6 +227,7 @@ impl Cap {
             7 if plain => Self::IrqRoot,
             8 if plain => Self::Framebuffer,
             9 if plain => Self::BootImage,
+            10 if plain => Self::KernelLog,
             _ => return None,
         })
     }
@@ -517,8 +527,9 @@ impl Manifest {
 
     /// Pages de chaque quota `rest:` (dans l'ordre des services, 0 pour un
     /// quota fixe), d'après le compte d'`init` `account` au lancement :
-    /// `account` moins les quotas fixes et [`INIT_MARGIN_PAGES`], partagé
-    /// selon les pourcentages.
+    /// `account` moins les quotas fixes et la marge d'`init`
+    /// ([`INIT_MARGIN_PAGES`], ou un seizième du reste s'il est plus
+    /// petit), partagé selon les pourcentages.
     pub fn rest_pages(&self, account: u64) -> [u64; MAX_SERVICES] {
         // Somme saturée, comme dans `validate` (relecture de 0.6.2 à
         // 0.6.9, m2) : `read` accepte des quotas dont la somme dépasse
@@ -528,9 +539,8 @@ impl Manifest {
             Quota::Pages(p) => sum.saturating_add(p),
             Quota::Rest(_) => sum,
         });
-        let left = account
-            .saturating_sub(fixed)
-            .saturating_sub(INIT_MARGIN_PAGES);
+        let left = account.saturating_sub(fixed);
+        let left = left - INIT_MARGIN_PAGES.min(left / 16);
         let mut out = [0; MAX_SERVICES];
         for (i, s) in self.services().iter().enumerate() {
             if let Quota::Rest(pct) = s.quota {

@@ -294,6 +294,7 @@ fn cap(
         "irq-root" => Cap::IrqRoot,
         "framebuffer" => Cap::Framebuffer,
         "boot-image" => Cap::BootImage,
+        "kernel-log" => Cap::KernelLog,
         _ => return Err(BuildError::UnknownCap { line }),
     })
 }

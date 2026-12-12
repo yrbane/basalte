@@ -19,11 +19,12 @@ use core::sync::atomic::AtomicU32;
 
 pub use basalte_abi::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CACHE_UNCACHED,
-    CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED,
-    EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION, INIT_ACPI_TABLES,
-    INIT_DMA_ARENA, INIT_FRAMEBUFFER, INIT_INTERRUPT_ROOT, INIT_KERNEL_LOG, INIT_SELF,
-    MAX_MAP_PAGES, ObjectType, PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING,
-    Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
+    CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG,
+    EXIT_FAILURE, EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION,
+    INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
+    INIT_INTERRUPT_ROOT, INIT_KERNEL_LOG, INIT_SELF, MAX_MAP_PAGES, ObjectType, PROCESS_CREATED,
+    PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec,
+    USER_END, info_word, message_info,
 };
 
 global_asm!(
@@ -113,6 +114,14 @@ pub fn memory_create(pages: u64) -> Result<u64, Error> {
     syscall(Syscall::MemoryCreate, [pages, 0, 0, 0, 0, 0]).result()
 }
 
+/// `memory_create(pages, 0, compte)` : `Memory` anonyme débitée au compte
+/// du processus `account` (poignée avec `MANAGE`), qui la possède : elle
+/// meurt avec lui. C'est ainsi qu'`init` charge un service sans payer pour
+/// lui.
+pub fn memory_create_for(pages: u64, account: u64) -> Result<u64, Error> {
+    syscall(Syscall::MemoryCreate, [pages, 0, account, 0, 0, 0]).result()
+}
+
 /// `memory_map(proc, mem, adresse, décalage, pages, accès)`.
 pub fn memory_map(
     proc: u64,
@@ -137,6 +146,43 @@ pub fn memory_unmap(proc: u64, va: u64, pages: u64) -> Result<u64, Error> {
 /// appel (comme [`memory_unmap`]).
 pub fn memory_protect(proc: u64, va: u64, pages: u64, access: u64) -> Result<u64, Error> {
     syscall(Syscall::MemoryProtect, [proc, va, pages, access, 0, 0]).result()
+}
+
+/// Essais de `rdrand` avant de renoncer (recommandation d'Intel : dix).
+const RDRAND_TRIES: u32 = 10;
+
+/// Un mot du générateur matériel (`rdrand`) ; `None` si le processeur ne
+/// l'annonce pas (`CPUID.01H:ECX` bit 30) ou s'il ne rend rien en
+/// [`RDRAND_TRIES`] essais. L'appelant décide du repli et le dit.
+pub fn hardware_random() -> Option<u64> {
+    if core::arch::x86_64::__cpuid(1).ecx & 1 << 30 == 0 {
+        return None;
+    }
+    for _ in 0..RDRAND_TRIES {
+        let (value, ok): (u64, u8);
+        // SAFETY: `rdrand` annoncé par `CPUID` à l'instant ; l'instruction
+        // ne touche que son registre de sortie et les drapeaux (`CF` = 1 :
+        // valeur valide, SDM vol. 2B).
+        unsafe {
+            asm!("rdrand {v}", "setc {ok}", v = out(reg) value, ok = out(reg_byte) ok, options(nomem, nostack));
+        }
+        if ok == 1 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Compteur de cycles (`rdtsc`), repli d'un placement sans `rdrand` : pas
+/// une source d'aléa.
+pub fn cycle_counter() -> u64 {
+    let (lo, hi): (u32, u32);
+    // SAFETY: `rdtsc` ne touche que `eax` et `edx` ; le noyau le laisse à
+    // l'anneau 3 (`CR4.TSD` à 0).
+    unsafe {
+        asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack));
+    }
+    u64::from(hi) << 32 | u64::from(lo)
 }
 
 /// `process_create(quota, bande, notification, bits)` : rend la poignée

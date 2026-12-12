@@ -221,11 +221,11 @@ fn build_only_errors_need_the_boot_image() {
     let absent = boot_with("source = boot:pong", "source = boot:pang");
     assert!(parse(&absent).is_ok());
     assert_eq!(build(&absent), Err(BuildError::SourceAbsent { index: 0 }));
-    let small = boot_with("quota = 1M", "quota = 344K");
+    let small = boot_with("quota = 1M", "quota = 348K");
     assert!(parse(&small).is_ok());
     assert_eq!(build(&small), Err(BuildError::QuotaTooSmall { index: 0 }));
-    // 4 + 73 + 10 = 87 pages : 348 Kio suffisent.
-    assert!(build(&boot_with("quota = 1M", "quota = 348K")).is_ok());
+    // 4 + 74 + 10 = 88 pages : 352 Kio suffisent.
+    assert!(build(&boot_with("quota = 1M", "quota = 352K")).is_ok());
 }
 
 #[test]
@@ -245,6 +245,7 @@ fn privileged_kinds_are_refused_to_the_app_band() {
         "irq-root",
         "framebuffer",
         "boot-image",
+        "kernel-log",
     ] {
         let text = boot_with(
             "caps = [receive]",
@@ -281,6 +282,14 @@ fn rest_quotas_share_what_init_keeps_beyond_fixed_quotas_and_its_margin() {
     let left = account - 256 - INIT_MARGIN_PAGES;
     assert_eq!(m.rest_pages(account)[..2], [0, left * 60 / 100]);
     assert_eq!(m.rest_pages(100)[1], 0);
+    // Petite machine (scénario `truncate`, 7 Mio) : la marge n'est plus
+    // qu'un seizième de ce qui reste après les quotas fixes, sinon elle
+    // prendrait aux services ce dont `init` n'a pas besoin.
+    let small = 256 + 1622;
+    assert_eq!(m.rest_pages(small)[1], (1622 - 1622 / 16) * 60 / 100);
+    // La marge entière dès que le seizième l'atteint.
+    assert_eq!(m.rest_pages(256 + 4096)[1], (4096 - 256) * 60 / 100);
+    assert_eq!(m.rest_pages(256 + 4095)[1], (4095 - 255) * 60 / 100);
     let over = text.replace("quota = 1M", "quota = rest:41%");
     assert_eq!(build(&over), Err(BuildError::RestOver100));
 }
@@ -368,7 +377,9 @@ fn a_malformed_binary_manifest_is_refused_never_a_panic() {
     // Bande inconnue, rôle inconnu, capacité inconnue, octet après le nom.
     assert_eq!(bad(&|b| b[r1 + 64] = 4), Err(BuildError::Malformed));
     assert_eq!(bad(&|b| b[r1 + 65] = 2), Err(BuildError::Malformed));
-    assert_eq!(bad(&|b| b[r1 + 96] = 10), Err(BuildError::Malformed));
+    assert_eq!(bad(&|b| b[r1 + 96] = 11), Err(BuildError::Malformed));
+    // 10 : le journal du noyau (0.6.25), accepté.
+    assert!(bad(&|b| b[r1 + 96] = 10).is_ok());
     assert_eq!(bad(&|b| b[r1 + 15] = b'x'), Err(BuildError::Malformed));
     // `ping` qui se suivrait lui-même ; cible hors du manifeste.
     assert_eq!(bad(&|b| b[r1 + 48] = 0b11), Err(BuildError::Cycle));
@@ -546,4 +557,151 @@ fn a_binary_with_more_caps_than_slots_is_refused() {
     assert_eq!(Manifest::read(&b[..n]), Ok(m));
     b[HEADER_BYTES + RECORD_BYTES + 66] = MAX_CAPS as u8 + 1;
     assert_eq!(Manifest::read(&b[..n]), Err(BuildError::Malformed));
+}
+
+mod start {
+    use crate::start::{
+        Geometry, START_BYTES, START_MAGIC, StartBlock, StartError, start_block_address,
+    };
+
+    const Q35: Geometry = Geometry {
+        width: 1280,
+        height: 800,
+        stride: 1280,
+        format: 1,
+    };
+
+    /// La géométrie fait l'aller-retour par les deux registres d'E4.
+    #[test]
+    fn a_geometry_round_trips_through_the_start_registers() {
+        let (size, layout) = Q35.registers();
+        assert_eq!(size, 1280 | 800 << 32);
+        assert_eq!(layout, 1280 | 1 << 32);
+        assert_eq!(Geometry::from_registers(size, layout), Q35);
+        // Quatre champs distincts : aucun ne se lit à la place d'un autre.
+        let odd = Geometry {
+            width: 1366,
+            height: 768,
+            stride: 1376,
+            format: 0,
+        };
+        let (size, layout) = odd.registers();
+        assert_eq!((size, layout), (1366 | 768 << 32, 1376));
+        assert_eq!(Geometry::from_registers(size, layout), odd);
+        assert_eq!(Geometry::from_registers(size, layout | 1 << 32).format, 1);
+    }
+
+    /// Cohérente : dimensions non nulles, pas au moins la largeur, format
+    /// RGB ou BGR, et `pas × hauteur × 4` octets dans le tampon.
+    #[test]
+    fn a_geometry_is_valid_only_inside_its_buffer() {
+        let bytes = 1280 * 800 * 4;
+        assert_eq!(Q35.bytes(), Some(bytes));
+        assert!(Q35.valid(bytes));
+        assert!(Q35.valid(bytes + 4096));
+        assert!(!Q35.valid(bytes - 1));
+        for bad in [
+            Geometry { width: 0, ..Q35 },
+            Geometry { height: 0, ..Q35 },
+            Geometry {
+                stride: 1279,
+                ..Q35
+            },
+            Geometry { format: 2, ..Q35 },
+        ] {
+            assert!(!bad.valid(u64::MAX), "{bad:?}");
+        }
+        // Le format 0 (RGB) est connu ; un pas plus large que la largeur
+        // aussi.
+        assert!(Geometry { format: 0, ..Q35 }.valid(bytes));
+        assert!(
+            Geometry {
+                stride: 1344,
+                ..Q35
+            }
+            .valid(1344 * 800 * 4)
+        );
+        // Aucun débordement : la plus grande géométrie se calcule.
+        let huge = Geometry {
+            width: u32::MAX,
+            height: u32::MAX,
+            stride: u32::MAX,
+            format: 1,
+        };
+        assert_eq!(huge.bytes(), None);
+        assert!(!huge.valid(u64::MAX));
+    }
+
+    /// Le bloc fait l'aller-retour, avec ou sans tampon.
+    #[test]
+    fn a_start_block_round_trips() {
+        for block in [
+            StartBlock { framebuffer: None },
+            StartBlock {
+                framebuffer: Some(Q35),
+            },
+        ] {
+            let mut page = [0xAAu8; 64];
+            assert_eq!(block.write(&mut page), Some(START_BYTES));
+            assert_eq!(&page[..8], &START_MAGIC);
+            // Rien d'écrit au-delà du bloc.
+            assert!(page[START_BYTES..].iter().all(|b| *b == 0xAA));
+            assert_eq!(StartBlock::read(&page), Ok(block));
+        }
+        // Trop court pour l'écrire ; une géométrie incohérente ne s'écrit
+        // pas.
+        assert_eq!(
+            StartBlock { framebuffer: None }.write(&mut [0; START_BYTES - 1]),
+            None
+        );
+        let bad = StartBlock {
+            framebuffer: Some(Geometry { width: 0, ..Q35 }),
+        };
+        assert_eq!(bad.write(&mut [0; 64]), None);
+    }
+
+    /// Chaque champ faux est refusé avec son erreur, jamais une panique.
+    #[test]
+    fn a_wrong_start_block_is_refused_by_name() {
+        let mut page = [0u8; START_BYTES];
+        StartBlock {
+            framebuffer: Some(Q35),
+        }
+        .write(&mut page)
+        .unwrap();
+        let with = |at: usize, v: u8| {
+            let mut p = page;
+            p[at] = v;
+            StartBlock::read(&p)
+        };
+        assert_eq!(
+            StartBlock::read(&page[..START_BYTES - 1]),
+            Err(StartError::Truncated)
+        );
+        assert_eq!(with(0, b'X'), Err(StartError::BadMagic));
+        assert_eq!(with(8, 2), Err(StartError::BadVersion));
+        assert_eq!(with(12, 31), Err(StartError::BadLength));
+        // Format inconnu, pas sous la largeur.
+        assert_eq!(with(28, 2), Err(StartError::BadGeometry));
+        assert_eq!(with(25, 0), Err(StartError::BadGeometry));
+        // Une géométrie à moitié nulle n'est pas « aucun tampon ».
+        let mut half = page;
+        half[16..20].fill(0);
+        assert_eq!(StartBlock::read(&half), Err(StartError::BadGeometry));
+        // Tout octet changé : lu ou refusé, sans panique.
+        for at in 0..START_BYTES {
+            for v in [0u8, 1, 0x7F, 0xFF] {
+                let _ = with(at, v);
+            }
+        }
+    }
+
+    /// Le bloc est au-dessus de la pile, une page de garde entre les deux :
+    /// tampon de messages, garde, 64 pages de pile, garde, bloc.
+    #[test]
+    fn the_start_block_sits_one_guard_page_above_the_stack() {
+        let messages = 0x10_0000_0000;
+        let stack_top = messages + (2 + 64) * 4096;
+        assert_eq!(start_block_address(messages), stack_top + 4096);
+    }
 }

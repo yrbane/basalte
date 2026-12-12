@@ -2,7 +2,8 @@
 //! (`user/init/manifests/<nom>.silex`) est lue et validée par
 //! `basalte-manifest` à la construction, contre les programmes de l'image
 //! de démarrage, puis écrite au format binaire, entrée `manifest` de
-//! l'image. `init` ne contient aucun lecteur de texte.
+//! l'image (`build::build_boot_image`). `init` ne contient aucun lecteur
+//! de texte.
 
 use std::io;
 
@@ -160,6 +161,41 @@ role = check
         }
         let err = compile("many", &text, &pages).unwrap_err();
         assert!(err.contains("more than 63 services"), "{err}");
+    }
+
+    /// Le manifeste des scénarios : un seul service de vérification,
+    /// `probes`, qui reçoit les capacités de départ d'`init` aux indices
+    /// qu'avait l'`init` de test (`basalte_abi::INIT_*`, 2 à 7), dans la
+    /// bande 0, avec tout le reste du compte.
+    #[test]
+    fn the_probes_manifest_keeps_the_start_capabilities_at_their_indices() {
+        use basalte_manifest::{Band, Cap, Quota, Restart};
+        let (name, text) = crate::build::BOOT_MANIFEST;
+        let table = compile(name, text, &|s| (s == "probes").then_some(30)).unwrap();
+        let m = Manifest::read(&table).unwrap();
+        let [probes] = m.services() else {
+            panic!("un seul service attendu");
+        };
+        assert_eq!((probes.name(), probes.source()), ("probes", "probes"));
+        assert!(probes.check && !probes.receives());
+        assert_eq!(probes.band, Band::Kernel);
+        assert_eq!(probes.quota, Quota::Rest(100));
+        assert_eq!(probes.restart, Restart::Never);
+        assert_eq!(
+            probes.indices().collect::<Vec<_>>(),
+            [
+                (Cap::DeviceRoot, 2),
+                (Cap::Dma, 3),
+                (Cap::Framebuffer, 4),
+                (Cap::IrqRoot, 5),
+                (Cap::BootImage, 6),
+                (Cap::Acpi, 7),
+                (Cap::KernelLog, 8),
+            ]
+        );
+        // Un programme absent de l'image arrête la construction.
+        let err = compile(name, text, &|_| None).unwrap_err();
+        assert!(err.contains("source absent from the boot image"), "{err}");
     }
 
     #[test]

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "init de test de Basalte (jalon 1.5) : premier processus, chargé par le noyau depuis l'image de démarrage"
+description = "init de Basalte (jalon 1.7) : premier processus, lit le manifeste compilé de l'image de démarrage et lance les services avec exactement les capacités déclarées"
 publish = false
 
 [lints]
@@ -18,8 +18,8 @@ test = false
 bench = false
 
 [dependencies]
-# Lecture de la copie des tables ACPI (sonde `acpi-ro`, jalon 1.7).
-basalte-acpi = { path = "../../lib/acpi" }
-# Lecture du journal du noyau (sonde `dmesg-ro`, 0.6.21).
-basalte-boot-info = { path = "../../lib/boot-info" }
+basalte-bootimg = { path = "../../lib/bootimg" }
+basalte-elf = { path = "../../lib/elf" }
+basalte-manifest = { path = "../../lib/manifest" }
 basalte-sys = { path = "../sys" }
+basalte-uspace = { path = "../../lib/uspace" }
